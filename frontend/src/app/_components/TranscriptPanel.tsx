@@ -10,6 +10,7 @@ import { usePermissionCheck } from '@/hooks/usePermissionCheck';
 import { ModalType } from '@/hooks/useModalState';
 import { useIsLinux } from '@/hooks/usePlatform';
 import { useMemo } from 'react';
+import { CatchUpButton } from '@/components/CatchUp/CatchUpButton';
 
 /**
  * TranscriptPanel Component
@@ -85,6 +86,7 @@ export function TranscriptPanel({
                 }
               </ButtonGroup>
             </div>
+            {isRecording && <CatchUpButton />}
           </div>
         </div>
       </div>

@@ -5,6 +5,7 @@ import { TranscriptView } from '@/components/TranscriptView';
 import { VirtualizedTranscriptView } from '@/components/VirtualizedTranscriptView';
 import { TranscriptButtonGroup } from './TranscriptButtonGroup';
 import { useMemo } from 'react';
+import { SummarizeRange } from '@/components/CatchUp/SummarizeRange';
 
 interface TranscriptPanelProps {
   transcripts: Transcript[];
@@ -76,6 +77,7 @@ export function TranscriptPanel({
           meetingFolderPath={meetingFolderPath}
           onRefetchTranscripts={onRefetchTranscripts}
         />
+        {meetingId && !isRecording && <SummarizeRange meetingId={meetingId} />}
       </div>
 
       {/* Transcript content - use virtualized view for better performance */}
