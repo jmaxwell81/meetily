@@ -274,6 +274,22 @@ require restarting system-audio capture.
 
 ## 🧭 Troubleshooting
 
+### Arch Linux with CUDA 13 and recent clang/lld
+
+Verified on Arch (CUDA 13.4, GCC 16, clang 23, rustc 1.98) with an RTX 3090. Three failures, each with a fix:
+
+- `Thrust requires at least C++17` while compiling `ggml-cuda`: export `CMAKE_CUDA_STANDARD=17`.
+- `whisper_full_params` has no field `n_threads` (about 70 errors in `whisper-rs`): `whisper-rs-sys` 0.11.1 generates an opaque struct with bindgen 0.69 and a new libclang. Export `WHISPER_DONT_GENERATE_BINDINGS=1` to use the bundled bindings. If cargo already ran the build script, delete `target/release/.fingerprint/whisper-rs-sys-*` so it reruns.
+- `relocation R_X86_64_PC32 cannot be used against symbol 'stderr'; recompile with -fPIC` at link time: export `CMAKE_POSITION_INDEPENDENT_CODE=ON`.
+
+```bash
+cd frontend
+CMAKE_CUDA_ARCHITECTURES=86 CMAKE_CUDA_STANDARD=17 CMAKE_POSITION_INDEPENDENT_CODE=ON \
+CUDA_PATH=/opt/cuda WHISPER_DONT_GENERATE_BINDINGS=1 NO_STRIP=true \
+  pnpm exec tauri build --no-bundle -- --features cuda
+# binary: target/release/meetily
+```
+
 ### "CUDA toolkit not found"
 
 - **Fix:** Install `nvidia-cuda-toolkit` or set `CUDA_PATH` environment variable
