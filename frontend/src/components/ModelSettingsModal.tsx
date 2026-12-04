@@ -1,3 +1,4 @@
+import { STRATA_DEFAULT_ENDPOINT, StrataPreset, isStrataEndpoint, providerSelectValue } from '@/lib/strata-provider';
 import { useState, useEffect, useRef } from 'react';
 import { useSidebar } from './Sidebar/SidebarProvider';
 import { invoke } from '@tauri-apps/api/core';
@@ -677,6 +678,28 @@ export function ModelSettingsModal({
     onSave(updatedConfig);
   };
 
+  // Fill endpoint + model from the local Strata server (GET /v1/models, 3s timeout, no key)
+  const applyStrataPreset = async () => {
+    setCustomOpenAIEndpoint(STRATA_DEFAULT_ENDPOINT);
+    setIsTestingConnection(true);
+    try {
+      const preset = await invoke<StrataPreset>('api_strata_discover', {
+        endpoint: STRATA_DEFAULT_ENDPOINT,
+        currentModel: null,
+      });
+      setCustomOpenAIEndpoint(preset.endpoint);
+      setCustomOpenAIModel(preset.model);
+      setCustomOpenAIApiKey('');
+      toast.success(`Strata is up. Model: ${preset.model}`);
+    } catch (err) {
+      setCustomOpenAIEndpoint(STRATA_DEFAULT_ENDPOINT);
+      setCustomOpenAIApiKey('');
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsTestingConnection(false);
+    }
+  };
+
   // Test custom OpenAI connection
   const testCustomOpenAIConnection = async () => {
     if (!customOpenAIEndpoint.trim() || !customOpenAIModel.trim()) {
@@ -821,9 +844,11 @@ export function ModelSettingsModal({
           <Label>Summarization Model</Label>
           <div className="flex space-x-2 mt-1">
             <Select
-              value={modelConfig.provider}
+              value={providerSelectValue(modelConfig.provider, customOpenAIEndpoint)}
               onValueChange={(value) => {
-                const provider = value as ModelConfig['provider'];
+                // "strata" is a preset of custom-openai, not a stored provider id
+                const isStrata = value === 'strata';
+                const provider = (isStrata ? 'custom-openai' : value) as ModelConfig['provider'];
 
                 // Clear error state when switching providers
                 setError('');
@@ -863,7 +888,9 @@ export function ModelSettingsModal({
                 }
 
                 // Load custom OpenAI config when selected
-                if (provider === 'custom-openai') {
+                if (isStrata) {
+                  applyStrataPreset();
+                } else if (provider === 'custom-openai') {
                   invoke<any>('api_get_custom_openai_config').then((config) => {
                     if (config) {
                       setCustomOpenAIEndpoint(config.endpoint || '');
@@ -885,6 +912,7 @@ export function ModelSettingsModal({
               <SelectContent className="max-h-64 overflow-y-auto">
                 <SelectItem value="builtin-ai">Built-in AI (Offline, No API needed)</SelectItem>
                 <SelectItem value="claude">Claude</SelectItem>
+                <SelectItem value="strata">Strata (local)</SelectItem>
                 <SelectItem value="custom-openai">Custom Server (OpenAI)</SelectItem>
                 <SelectItem value="groq">Groq</SelectItem>
                 <SelectItem value="ollama">Ollama</SelectItem>
@@ -1054,6 +1082,14 @@ export function ModelSettingsModal({
                 </div>
               )}
             </div>
+
+            {isStrataEndpoint(customOpenAIEndpoint) && (
+              <Button type="button" variant="outline" size="sm" onClick={applyStrataPreset}
+                disabled={isTestingConnection} className="w-full">
+                <RefreshCw className="mr-2 h-4 w-4" />
+                Detect Strata model
+              </Button>
+            )}
 
             {/* Test Connection Button */}
             <Button
