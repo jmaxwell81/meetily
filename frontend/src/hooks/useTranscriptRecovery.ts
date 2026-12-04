@@ -5,6 +5,7 @@
  * Provides functionality to detect, preview, and recover meetings from IndexedDB.
  */
 
+import { toSpeaker } from '@/lib/speaker';
 import { useState, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { indexedDBService, MeetingMetadata, StoredTranscript } from '@/services/indexedDBService';
@@ -173,6 +174,7 @@ export function useTranscriptRecovery(): UseTranscriptRecoveryReturn {
         audio_start_time: (t as any).audio_start_time,
         audio_end_time: (t as any).audio_end_time,
         duration: (t as any).duration,
+        speaker: toSpeaker((t as any).source),
       }));
 
       // 6. Save to backend database using existing save utilities

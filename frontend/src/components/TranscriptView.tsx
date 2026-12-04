@@ -6,6 +6,7 @@ import { ConfidenceIndicator } from './ConfidenceIndicator';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { RecordingStatusBar } from './RecordingStatusBar';
 import { motion, AnimatePresence } from 'framer-motion';
+import { toSpeaker, startsSpeakerRun, SPEAKER_STYLES } from '@/lib/speaker';
 
 interface TranscriptViewProps {
   transcripts: Transcript[];
@@ -270,6 +271,7 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ transcripts, isR
         const displayText = originalWasEmpty && !isStreaming ? '[Silence]' : filteredText;
 
         // Sizer text: use cleaned version for proper sizing, fallback to [Silence] only if original was empty
+        const speaker = toSpeaker(transcript.speaker);
         const sizerText = cleanStopWords(isStreaming ? streamingTranscript.fullText : transcript.text)
           || (originalWasEmpty && !isStreaming ? '[Silence]' : '');
 
@@ -279,8 +281,13 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ transcripts, isR
             initial={{ opacity: 0, y: 5 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.15 }}
-            className="mb-3"
+            className={`${startsSpeakerRun(transcripts, index) ? 'mt-4 ' : ''}mb-3 ${speaker ? `border-l-2 pl-2 ${SPEAKER_STYLES[speaker].rule}` : ''}`}
           >
+            {speaker && startsSpeakerRun(transcripts, index) && (
+              <span className={`inline-block text-xs font-semibold rounded px-1.5 py-0.5 mb-1 ${SPEAKER_STYLES[speaker].badge}`}>
+                {speaker}
+              </span>
+            )}
             <div className="flex items-start gap-2">
               <Tooltip>
                 <TooltipTrigger>

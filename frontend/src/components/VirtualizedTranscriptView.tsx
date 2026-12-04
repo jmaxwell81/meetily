@@ -1,5 +1,6 @@
 'use client';
 
+import { toSpeaker, startsSpeakerRun, SPEAKER_STYLES, type Speaker } from '@/lib/speaker';
 import { useCallback, useRef, useReducer, startTransition, useEffect, useState, memo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useAutoScroll } from "@/hooks/useAutoScroll";
@@ -71,6 +72,8 @@ const TranscriptSegment = memo(function TranscriptSegment({
     confidence,
     isStreaming,
     showConfidence,
+    speaker,
+    showSpeakerBadge,
 }: {
     id: string;
     timestamp: number;
@@ -78,11 +81,21 @@ const TranscriptSegment = memo(function TranscriptSegment({
     confidence?: number;
     isStreaming: boolean;
     showConfidence: boolean;
+    speaker?: Speaker;
+    showSpeakerBadge: boolean;
 }) {
     const displayText = cleanStopWords(text) || (text.trim() === '' ? '[Silence]' : text);
 
     return (
-        <div id={`segment-${id}`} className="mb-3">
+        <div
+            id={`segment-${id}`}
+            className={`${showSpeakerBadge ? 'mt-4 ' : ''}mb-3 ${speaker ? `border-l-2 pl-2 ${SPEAKER_STYLES[speaker].rule}` : ''}`}
+        >
+            {showSpeakerBadge && speaker && (
+                <span className={`inline-block text-xs font-semibold rounded px-1.5 py-0.5 mb-1 ${SPEAKER_STYLES[speaker].badge}`}>
+                    {speaker}
+                </span>
+            )}
             <div className="flex items-start gap-2">
                 <Tooltip>
                     <TooltipTrigger>
@@ -296,6 +309,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         confidence={segment.confidence}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
+                                        speaker={toSpeaker(segment.speaker)}
+                                        showSpeakerBadge={startsSpeakerRun(segments, virtualRow.index)}
                                     />
                                 </div>
                             );
@@ -335,7 +350,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                 // Simple rendering for small lists (better animations)
                 <>
                     <div className="space-y-1">
-                        {segments.map((segment) => {
+                        {segments.map((segment, segmentIndex) => {
                             const isStreaming = streamingSegmentId === segment.id;
 
                             return (
@@ -352,6 +367,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         confidence={segment.confidence}
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
+                                        speaker={toSpeaker(segment.speaker)}
+                                        showSpeakerBadge={startsSpeakerRun(segments, segmentIndex)}
                                     />
                                 </motion.div>
                             );

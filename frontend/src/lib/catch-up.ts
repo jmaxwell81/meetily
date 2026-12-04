@@ -15,6 +15,7 @@ export interface CatchUpSegment {
   start: number;
   end: number;
   text: string;
+  speaker?: string; // "Me" / "Others" when the meeting was recorded with speaker separation
 }
 
 /** A whole number of seconds inside 5-3600, or null. */
@@ -47,12 +48,12 @@ export function describeWindow(seconds: number): string {
 
 /** Live transcript rows that carry recording-relative times, as the Rust command expects. */
 export function toCatchUpSegments(
-  transcripts: Array<{ text: string; audio_start_time?: number; audio_end_time?: number }>,
+  transcripts: Array<{ text: string; audio_start_time?: number; audio_end_time?: number; speaker?: string }>,
 ): CatchUpSegment[] {
   const out: CatchUpSegment[] = [];
   for (const t of transcripts) {
     if (typeof t.audio_start_time !== 'number' || !t.text?.trim()) continue;
-    out.push({ start: t.audio_start_time, end: t.audio_end_time ?? t.audio_start_time, text: t.text });
+    out.push({ start: t.audio_start_time, end: t.audio_end_time ?? t.audio_start_time, text: t.text, speaker: t.speaker });
   }
   return out;
 }

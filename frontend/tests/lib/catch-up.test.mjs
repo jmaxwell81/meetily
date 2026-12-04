@@ -42,6 +42,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(segs)), [
   { start: 6, end: 6, text: 'open end' },
 ]);
 
+assert.equal(c.toCatchUpSegments([{ text: 'hi', audio_start_time: 2, speaker: 'Others' }])[0].speaker, 'Others');
+
 const store = new Map();
 const fake = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
 assert.equal(c.readSavedWindow(fake), null);
