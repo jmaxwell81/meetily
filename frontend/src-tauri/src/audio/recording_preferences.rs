@@ -30,6 +30,13 @@ pub struct RecordingPreferences {
     #[cfg(target_os = "macos")]
     #[serde(default)]
     pub system_audio_backend: Option<String>,
+    /// Attribute speech by audio source: microphone = "Me", system audio = "Others".
+    #[serde(default = "default_separate_speakers")]
+    pub separate_speakers: bool,
+}
+
+fn default_separate_speakers() -> bool {
+    true
 }
 
 impl Default for RecordingPreferences {
@@ -45,6 +52,7 @@ impl Default for RecordingPreferences {
             preferred_system_device: None,
             #[cfg(target_os = "macos")]
             system_audio_backend: Some("coreaudio".to_string()),
+            separate_speakers: true,
         }
     }
 }

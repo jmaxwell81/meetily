@@ -219,6 +219,7 @@ pub fn start_transcription_task<R: Runtime>(
 
             worker_handles.push(tokio::spawn(async move {
                 let mut stats = WorkerLogStats::default();
+                let mut echo_guard = crate::audio::speaker_split::TextEchoGuard::default();
                 let mut last_summary = Instant::now();
 
                 while let Some(chunk) = {
@@ -233,6 +234,7 @@ pub fn start_transcription_task<R: Runtime>(
                         .max(queued.saturating_sub(completed_before));
 
                     let chunk_timestamp = chunk.timestamp;
+                    let chunk_device = chunk.device_type.clone();
                     let chunk_duration = chunk.data.len() as f64 / chunk.sample_rate as f64;
                     let processing_started = Instant::now();
 
@@ -246,7 +248,29 @@ pub fn start_transcription_task<R: Runtime>(
                                     stats.confidence_count += 1;
                                 }
 
-                                if should_emit_transcript(&transcript) {
+                                let split = crate::audio::speaker_split::split_active();
+                                let is_echo = split
+                                    && should_emit_transcript(&transcript)
+                                    && match chunk_device {
+                                        crate::audio::recording_state::DeviceType::System => {
+                                            echo_guard.record_others(
+                                                chunk_timestamp,
+                                                chunk_timestamp + chunk_duration,
+                                                &transcript,
+                                            );
+                                            false
+                                        }
+                                        crate::audio::recording_state::DeviceType::Microphone => echo_guard
+                                            .is_mic_echo(
+                                                chunk_timestamp,
+                                                chunk_timestamp + chunk_duration,
+                                                &transcript,
+                                            ),
+                                    };
+
+                                if is_echo {
+                                    stats.empty += 1;
+                                } else if should_emit_transcript(&transcript) {
                                     if SPEECH_DETECTED_EMITTED
                                         .compare_exchange(
                                             false,
@@ -272,7 +296,7 @@ pub fn start_transcription_task<R: Runtime>(
                                     let update = TranscriptUpdate {
                                         text: transcript,
                                         timestamp: format_current_timestamp(),
-                                        source: "Audio".to_string(),
+                                        source: crate::audio::speaker_split::source_label(chunk_device, split).to_string(),
                                         sequence_id,
                                         chunk_start_time: chunk_timestamp,
                                         is_partial,

@@ -480,7 +480,7 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
     })).map_err(|e| e.to_string())?;
 
     // Load recording preferences to get auto_save AND device preferences
-    let (auto_save, preferred_mic_name, preferred_system_name) =
+    let (auto_save, preferred_mic_name, preferred_system_name, separate_speakers) =
         match super::recording_preferences::load_recording_preferences(&app).await {
             Ok(prefs) => {
                 info!("📋 Loaded recording preferences: auto_save={}, preferred_mic={:?}, preferred_system={:?}",
@@ -490,7 +490,7 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
                     prefs.preferred_system_device.clone(),
                     cfg!(target_os = "linux"),
                 )?;
-                (prefs.auto_save, mic, system)
+                (prefs.auto_save, mic, system, prefs.separate_speakers)
             }
             Err(e) => {
                 return Err(format!("Failed to load recording preferences: {}", e));
@@ -542,6 +542,7 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
         let _ = app_for_error.emit("linux-audio-notice", serde_json::json!({"error": true, "message": error.user_message()}));
     });
 
+    manager.set_separate_speakers(separate_speakers);
     // Start recording with resolved devices (replaces start_recording_with_defaults_and_auto_save call)
     let transcription_receiver = manager
         .start_recording(microphone_device, system_device, auto_save)
@@ -611,6 +612,7 @@ pub async fn start_recording_with_meeting_name<R: Runtime>(
                     display_time: update.timestamp.clone(), // Use wall-clock timestamp for display
                     confidence: update.confidence,
                     sequence_id: update.sequence_id,
+                    source: crate::audio::speaker_split::speaker_from_source(&update.source),
                 };
 
                 // Save to recording manager
@@ -711,6 +713,7 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
         .map_err(|e| format!("Failed to load recording preferences: {}", e))?;
     let (mic_device_name, system_device_name) = super::recording_preferences::resolve_start_devices(&prefs, mic_device_name, system_device_name).await?;
     let auto_save = prefs.auto_save;
+    let separate_speakers = prefs.separate_speakers;
 
     #[cfg(target_os = "linux")]
     let (mic_device, system_device) = resolve_linux_devices_for_start(&app, mic_device_name.as_deref(), system_device_name.as_deref()).await?;
@@ -756,6 +759,7 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
         let _ = app_for_error.emit("linux-audio-notice", serde_json::json!({"error": true, "message": error.user_message()}));
     });
 
+    manager.set_separate_speakers(separate_speakers);
     // Start recording with specified devices and auto_save setting
     let transcription_receiver = manager
         .start_recording(mic_device, system_device, auto_save)
@@ -825,6 +829,7 @@ pub async fn start_recording_with_devices_and_meeting<R: Runtime>(
                     display_time: update.timestamp.clone(), // Use wall-clock timestamp for display
                     confidence: update.confidence,
                     sequence_id: update.sequence_id,
+                    source: crate::audio::speaker_split::speaker_from_source(&update.source),
                 };
 
                 // Save to recording manager

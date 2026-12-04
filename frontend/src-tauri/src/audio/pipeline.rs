@@ -10,6 +10,7 @@ use super::devices::AudioDevice;
 use super::recording_state::{AudioChunk, AudioError, RecordingState, DeviceType};
 use super::audio_processing::{audio_to_mono, LoudnessNormalizer, NoiseSuppressionProcessor, HighPassFilter};
 use super::vad::{ContinuousVadProcessor};
+use super::speaker_split::{self, Segment, SourceArbiter};
 
 /// How long a silence must last before the VAD closes a speech segment, and
 /// therefore how long the audio clips handed to the ASR engine are.
@@ -988,6 +989,13 @@ pub struct AudioPipeline {
     mixer: ProfessionalAudioMixer,
     // Recording sender for pre-mixed audio
     recording_sender_for_mixed: Option<mpsc::UnboundedSender<AudioChunk>>,
+    // Speaker split (Me / Others): when `Some`, `vad_processor` sees only the microphone
+    // and this second VAD sees only system audio. The mixed track is still produced for
+    // the recording. `None` is the original single mixed pass.
+    sys_vad_processor: Option<ContinuousVadProcessor>,
+    arbiter: SourceArbiter,
+    /// Samples (at `sample_rate`) fed to the VADs so far; the shared VAD timeline.
+    fed_samples: u64,
 }
 
 impl AudioPipeline {
@@ -1001,6 +1009,7 @@ impl AudioPipeline {
         mic_device_kind: super::device_detection::InputDeviceKind,
         system_device_name: String,
         system_device_kind: super::device_detection::InputDeviceKind,
+        separate_speakers: bool,
     ) -> Result<Self> {
         // Log device characteristics for adaptive buffering
         info!("🎛️ AudioPipeline initializing with device characteristics:");
@@ -1043,6 +1052,14 @@ impl AudioPipeline {
             VAD_REDEMPTION_TIME_MS
         );
 
+        let sys_vad_processor = if separate_speakers {
+            info!("Speaker split ON: separate VAD per source (microphone = Me, system = Others)");
+            Some(ContinuousVadProcessor::new(sample_rate, VAD_REDEMPTION_TIME_MS)?)
+        } else {
+            None
+        };
+        speaker_split::set_split_active(separate_speakers);
+
         // Initialize professional audio mixing components
         let ring_buffer = AudioMixerRingBuffer::new(sample_rate);
         let mixer = ProfessionalAudioMixer::new(sample_rate);
@@ -1063,6 +1080,9 @@ impl AudioPipeline {
             ring_buffer,
             mixer,
             recording_sender_for_mixed: None,  // Will be set by manager
+            sys_vad_processor,
+            arbiter: SourceArbiter::default(),
+            fed_samples: 0,
         })
     }
 
@@ -1137,31 +1157,18 @@ impl AudioPipeline {
         // Previous 2x gain was causing excessive limiting/distortion
         let mixed_with_gain = mixed_clean;
 
-        // STEP 3: Send mixed audio for transcription (VAD + Whisper)
-        match self.vad_processor.process_audio(&mixed_with_gain) {
-            Ok(speech_segments) => {
-                for segment in speech_segments {
-                    let duration_ms = segment.end_timestamp_ms - segment.start_timestamp_ms;
-                    if segment.samples.len() >= 800 {
-                        self.log_stats.record_segment(duration_ms);
-                        let transcription_chunk = AudioChunk {
-                            data: segment.samples,
-                            sample_rate: 16000,
-                            timestamp: segment.start_timestamp_ms / 1000.0,
-                            chunk_id: self.chunk_id_counter,
-                            device_type: DeviceType::Microphone,
-                        };
-                        if self.transcription_sender.send(transcription_chunk).is_err() {
-                            self.log_stats.send_failures += 1;
-                        } else {
-                            self.chunk_id_counter += 1;
-                        }
-                    } else {
-                        self.log_stats.short += 1;
+        // STEP 3: Send audio for transcription (VAD + Whisper)
+        if self.sys_vad_processor.is_some() {
+            self.process_split(mic_window, sys_window);
+        } else {
+            match self.vad_processor.process_audio(&mixed_with_gain) {
+                Ok(speech_segments) => {
+                    for segment in speech_segments {
+                        self.send_segment(segment, DeviceType::Microphone);
                     }
                 }
+                Err(error) => self.log_stats.record_vad_failure(VadOperation::Process, &error),
             }
-            Err(error) => self.log_stats.record_vad_failure(VadOperation::Process, &error),
         }
 
         // STEP 4: Send mixed audio for recording (WAV file)
@@ -1177,30 +1184,114 @@ impl AudioPipeline {
         }
     }
 
+    /// Queue one VAD segment for transcription, labelled with its source.
+    fn send_segment(&mut self, segment: super::vad::SpeechSegment, device_type: DeviceType) {
+        let duration_ms = segment.end_timestamp_ms - segment.start_timestamp_ms;
+        if segment.samples.len() >= 800 {
+            self.log_stats.record_segment(duration_ms);
+            let transcription_chunk = AudioChunk {
+                data: segment.samples,
+                sample_rate: 16000,
+                timestamp: segment.start_timestamp_ms / 1000.0,
+                chunk_id: self.chunk_id_counter,
+                device_type,
+            };
+            if self.transcription_sender.send(transcription_chunk).is_err() {
+                self.log_stats.send_failures += 1;
+            } else {
+                self.chunk_id_counter += 1;
+            }
+        } else {
+            self.log_stats.short += 1;
+        }
+    }
+
+    /// Speaker-split transcription pass: each source through its own VAD. Both VADs are
+    /// fed the same-length windows, so their segment timestamps share one timeline.
+    fn process_split(&mut self, mic_window: &[f32], sys_window: &[f32]) {
+        self.fed_samples += mic_window.len().max(sys_window.len()) as u64;
+        match self.vad_processor.process_audio(mic_window) {
+            Ok(segments) => self.hold_mic_segments(segments),
+            Err(error) => self.log_stats.record_vad_failure(VadOperation::Process, &error),
+        }
+        let sys_result = self
+            .sys_vad_processor
+            .as_mut()
+            .map(|vad| vad.process_audio(sys_window));
+        match sys_result {
+            Some(Ok(segments)) => self.emit_system_segments(segments),
+            Some(Err(error)) => self.log_stats.record_vad_failure(VadOperation::Process, &error),
+            None => {}
+        }
+        self.release_held_mic(false);
+    }
+
+    fn hold_mic_segments(&mut self, segments: Vec<super::vad::SpeechSegment>) {
+        for s in segments {
+            self.arbiter.hold_mic(Segment {
+                samples: s.samples,
+                start_s: s.start_timestamp_ms / 1000.0,
+                end_s: s.end_timestamp_ms / 1000.0,
+            });
+        }
+    }
+
+    fn emit_system_segments(&mut self, segments: Vec<super::vad::SpeechSegment>) {
+        for s in segments {
+            self.arbiter.note_system(&Segment {
+                samples: s.samples.clone(),
+                start_s: s.start_timestamp_ms / 1000.0,
+                end_s: s.end_timestamp_ms / 1000.0,
+            });
+            self.send_segment(s, DeviceType::System);
+        }
+    }
+
+    fn release_held_mic(&mut self, flush: bool) {
+        let watermark = self.fed_samples as f64 / self.sample_rate as f64;
+        let open = self
+            .sys_vad_processor
+            .as_ref()
+            .and_then(|vad| vad.open_speech_start_ms())
+            .map(|ms| ms / 1000.0);
+        for seg in self.arbiter.release_mic(watermark, open, flush) {
+            self.send_segment(
+                super::vad::SpeechSegment {
+                    samples: seg.samples,
+                    start_timestamp_ms: seg.start_s * 1000.0,
+                    end_timestamp_ms: seg.end_s * 1000.0,
+                    confidence: 0.9,
+                },
+                DeviceType::Microphone,
+            );
+        }
+    }
+
+    fn flush_split(&mut self) {
+        match self.vad_processor.flush() {
+            Ok(segments) => self.hold_mic_segments(segments),
+            Err(error) => self.log_stats.record_vad_failure(VadOperation::Flush, &error),
+        }
+        let sys_result = self.sys_vad_processor.as_mut().map(|vad| vad.flush());
+        match sys_result {
+            Some(Ok(segments)) => self.emit_system_segments(segments),
+            Some(Err(error)) => self.log_stats.record_vad_failure(VadOperation::Flush, &error),
+            None => {}
+        }
+        self.release_held_mic(true);
+    }
+
     fn flush_remaining_audio(&mut self) -> Result<()> {
         #[cfg(target_os = "linux")]
         self.mix_ready(true, 0.0);
+        if self.sys_vad_processor.is_some() {
+            self.flush_split();
+            return Ok(());
+        }
         match self.vad_processor.flush() {
             Ok(final_segments) => {
                 for segment in final_segments {
-                    let duration_ms = segment.end_timestamp_ms - segment.start_timestamp_ms;
-                    if segment.samples.len() >= 800 {
-                        self.log_stats.record_segment(duration_ms);
-                        let transcription_chunk = AudioChunk {
-                            data: segment.samples,
-                            sample_rate: 16000,
-                            timestamp: segment.start_timestamp_ms / 1000.0,
-                            chunk_id: self.chunk_id_counter,
-                            device_type: DeviceType::Microphone,
-                        };
-                        if self.transcription_sender.send(transcription_chunk).is_err() {
-                            self.log_stats.send_failures += 1;
-                        } else {
-                            self.chunk_id_counter += 1;
-                        }
-                    } else {
-                        self.log_stats.short += 1;
-                    }
+                    self.send_segment(segment, DeviceType::Microphone);
                 }
             }
             Err(error) => self.log_stats.record_vad_failure(VadOperation::Flush, &error),
@@ -1254,6 +1345,7 @@ impl AudioPipelineManager {
         mic_device_kind: super::device_detection::InputDeviceKind,
         system_device_name: String,
         system_device_kind: super::device_detection::InputDeviceKind,
+        separate_speakers: bool,
     ) -> Result<()> {
         // Log device information for adaptive buffering
         info!("🎙️ Starting pipeline with device info:");
@@ -1275,6 +1367,7 @@ impl AudioPipelineManager {
             mic_device_kind,
             system_device_name,
             system_device_kind,
+            separate_speakers,
         )?;
         state.set_audio_sender(audio_sender.clone());
 

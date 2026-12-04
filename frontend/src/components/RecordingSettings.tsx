@@ -16,6 +16,7 @@ export interface RecordingPreferences {
   file_format: string;
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
+  separate_speakers: boolean;
 }
 
 interface RecordingSettingsProps {
@@ -29,7 +30,8 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     file_format: 'mp4',
     device_selection_version: [1, 1],
     preferred_mic_device: null,
-    preferred_system_device: null
+    preferred_system_device: null,
+    separate_speakers: true
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -85,6 +87,12 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     await Analytics.track('auto_save_recording_toggled', {
       enabled: enabled.toString()
     });
+  };
+
+  const handleSeparateSpeakersToggle = async (enabled: boolean) => {
+    const newPreferences = { ...preferences, separate_speakers: enabled };
+    setPreferences(newPreferences);
+    await savePreferences(newPreferences);
   };
 
   const handleDeviceChange = async (devices: SelectedDevices) => {
@@ -193,6 +201,26 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
           checked={preferences.auto_save}
           onCheckedChange={handleAutoSaveToggle}
           disabled={saving}
+        />
+      </div>
+
+      {/* Speaker separation */}
+      <div className="flex items-center justify-between p-4 border rounded-lg">
+        <div className="flex-1 pr-4">
+          <div className="font-medium">Separate speakers by source (Me / Others)</div>
+          <div className="text-sm text-gray-600">
+            Label your microphone as &quot;Me&quot; and the meeting audio you hear (system output) as &quot;Others&quot;.
+            Each source is transcribed on its own. Takes effect on the next recording.
+          </div>
+          <div className="text-xs text-gray-500 mt-1">
+            Use headphones for the cleanest result. With speakers, your microphone hears the
+            call too (bleed); Meetily drops the quieter or duplicate copy, but it can miss some.
+          </div>
+        </div>
+        <Switch
+          checked={preferences.separate_speakers}
+          onCheckedChange={handleSeparateSpeakersToggle}
+          disabled={saving || isRecording}
         />
       </div>
 

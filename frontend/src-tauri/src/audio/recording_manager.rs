@@ -191,6 +191,8 @@ pub struct RecordingManager {
     recording_saver: RecordingSaver,
     device_monitor: Option<AudioDeviceMonitor>,
     device_event_receiver: Option<mpsc::UnboundedReceiver<DeviceEvent>>,
+    /// Run VAD+transcription per source (Me / Others). Set before `start_recording`.
+    separate_speakers: bool,
 }
 
 // SAFETY: RecordingManager contains types that we've marked as Send
@@ -211,7 +213,12 @@ impl RecordingManager {
             recording_saver: RecordingSaver::new(),
             device_monitor: Some(device_monitor),
             device_event_receiver: Some(device_event_receiver),
+            separate_speakers: false,
         }
+    }
+
+    pub fn set_separate_speakers(&mut self, enabled: bool) {
+        self.separate_speakers = enabled;
     }
 
     // Remove app handle storage for now - will be passed directly when saving
@@ -271,6 +278,7 @@ impl RecordingManager {
             mic_kind,
             sys_name,
             sys_kind,
+            self.separate_speakers,
         ) {
             self.state.stop_recording();
             return Err(RecordingStartError::TranscriptionRuntime(error));
