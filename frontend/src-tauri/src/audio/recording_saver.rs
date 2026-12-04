@@ -22,6 +22,9 @@ pub struct TranscriptSegment {
     pub display_time: String,   // Formatted time for display like "[02:15]"
     pub confidence: f32,
     pub sequence_id: u64,
+    /// "Me" (microphone), "Others" (system audio) or "" when speakers were not separated.
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Meeting metadata structure
@@ -127,6 +130,7 @@ impl RecordingSaver {
             display_time: "[00:00]".to_string(),
             confidence: 1.0,
             sequence_id: 0,
+            source: String::new(),
         };
         self.add_transcript_segment(segment);
     }
@@ -330,6 +334,21 @@ impl RecordingSaver {
         Ok(())
     }
 
+    /// Write transcript.md (labelled, timestamped lines) next to transcripts.json.
+    fn write_transcript_md(&self, folder: &PathBuf) {
+        let segments = match self.transcript_segments.lock() {
+            Ok(s) => s.clone(),
+            Err(_) => return,
+        };
+        let md = render_transcript_md(self.meeting_name.as_deref(), &segments);
+        let temp_path = folder.join(".transcript.md.tmp");
+        let result = std::fs::write(&temp_path, md)
+            .and_then(|_| std::fs::rename(&temp_path, folder.join("transcript.md")));
+        if let Err(e) = result {
+            warn!("Failed to write transcript.md: {}", e);
+        }
+    }
+
     // in frontend/src-tauri/src/audio/recording_saver.rs
     pub fn get_stats(&self) -> (usize, u32) {
         if let Some(ref saver) = self.incremental_saver {
@@ -369,6 +388,9 @@ impl RecordingSaver {
         if !should_save_audio {
             info!("⚠️  No audio saver initialized (auto-save was disabled) - skipping audio finalization");
             info!("✅ Transcripts and metadata already saved incrementally");
+            if let Some(folder) = &self.meeting_folder {
+                self.write_transcript_md(folder);
+            }
             return Ok(None);
         }
 
@@ -404,6 +426,7 @@ impl RecordingSaver {
                 return Err("Transcript file verification failed".to_string());
             }
             info!("Transcripts saved and verified");
+            self.write_transcript_md(folder);
         }
 
         // Update metadata to completed status with actual recording duration
@@ -474,5 +497,49 @@ impl RecordingSaver {
 impl Default for RecordingSaver {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `[MM:SS]` (or `[H:MM:SS]`) from seconds since recording start.
+fn md_clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 { format!("[{}:{:02}:{:02}]", h, m, s) } else { format!("[{:02}:{:02}]", m, s) }
+}
+
+/// Markdown transcript: one `[MM:SS] Label: text` line per segment, in time order.
+/// Segments without a label (mixed pass, old meetings) have no `Label:` prefix.
+fn render_transcript_md(title: Option<&str>, segments: &[TranscriptSegment]) -> String {
+    let mut ordered: Vec<&TranscriptSegment> = segments.iter().collect();
+    ordered.sort_by(|a, b| a.audio_start_time.total_cmp(&b.audio_start_time));
+    let mut out = format!("# {}\n\n", title.unwrap_or("Meeting transcript"));
+    for s in ordered {
+        let text = s.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let label = if s.source.is_empty() { String::new() } else { format!("{}: ", s.source) };
+        out.push_str(&format!("{} {}{}\n\n", md_clock(s.audio_start_time), label, text));
+    }
+    out
+}
+
+#[cfg(test)]
+mod transcript_md_tests {
+    use super::*;
+
+    fn seg(start: f64, source: &str, text: &str) -> TranscriptSegment {
+        TranscriptSegment {
+            id: String::new(), text: text.into(), audio_start_time: start, audio_end_time: start + 1.0,
+            duration: 1.0, display_time: String::new(), confidence: 1.0, sequence_id: 0, source: source.into(),
+        }
+    }
+
+    #[test]
+    fn renders_labelled_timestamped_lines_in_time_order() {
+        let md = render_transcript_md(Some("Weekly"), &[
+            seg(75.0, "Others", "second"), seg(5.0, "Me", "first"), seg(3700.0, "", "old style"),
+        ]);
+        assert_eq!(md, "# Weekly\n\n[00:05] Me: first\n\n[01:15] Others: second\n\n[1:01:40] old style\n\n");
     }
 }
