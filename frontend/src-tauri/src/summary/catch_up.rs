@@ -29,6 +29,9 @@ pub struct CatchUpSegment {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// "Me" / "Others"; absent for meetings recorded without speaker separation.
+    #[serde(default)]
+    pub speaker: Option<String>,
 }
 
 fn fmt_clock(secs: f64) -> String {
@@ -63,7 +66,10 @@ pub fn select_window(segments: &[CatchUpSegment], window_secs: f64) -> Vec<Catch
 pub fn trim_to_budget(segments: &[CatchUpSegment], max_tokens: usize) -> (String, bool) {
     let lines: Vec<String> = segments
         .iter()
-        .map(|s| format!("[{}] {}", fmt_clock(s.start), s.text.trim()))
+        .map(|s| match s.speaker.as_deref().filter(|l| !l.is_empty()) {
+            Some(label) => format!("[{}] {}: {}", fmt_clock(s.start), label, s.text.trim()),
+            None => format!("[{}] {}", fmt_clock(s.start), s.text.trim()),
+        })
         .collect();
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0usize;
@@ -88,12 +94,17 @@ pub fn trim_to_budget(segments: &[CatchUpSegment], max_tokens: usize) -> (String
 }
 
 pub fn build_prompts(transcript: &str, truncated: bool, span_label: &str) -> (String, String) {
-    let system = "You help someone who briefly lost track of a live meeting catch up. \
+    let mut system = "You help someone who briefly lost track of a live meeting catch up. \
 Reply in the language of the transcript. Plain language, no preamble. \
 Write at most 8 short bullet points covering: what was discussed, any decisions made, \
 and anything addressed to the reader or needing action from them. \
 Skip a category with nothing in it. Use only what the transcript says; do not invent."
         .to_string();
+    if crate::summary::processor::has_speaker_labels(transcript) {
+        system.push_str(" Lines are labelled \"Me:\" (the reader, speaking on their microphone) \
+and \"Others:\" (everyone else on the call). Say who said what where it matters, and treat \
+requests made by \"Others\" as addressed to the reader.");
+    }
     let note = if truncated {
         "Note: the transcript was too long for the model, so the earliest part of this span was left out.\n"
     } else {
@@ -237,8 +248,8 @@ pub async fn api_catch_up_range<R: tauri::Runtime>(
     if !(from_secs.is_finite() && to_secs.is_finite()) || from_secs < 0.0 || to_secs <= from_secs {
         return Err("The end of the range must be after the start".to_string());
     }
-    let rows: Vec<(String, Option<f64>, Option<f64>)> = sqlx::query_as(
-        "SELECT transcript, audio_start_time, audio_end_time FROM transcripts \
+    let rows: Vec<(String, Option<f64>, Option<f64>, Option<String>)> = sqlx::query_as(
+        "SELECT transcript, audio_start_time, audio_end_time, speaker FROM transcripts \
          WHERE meeting_id = ? AND audio_start_time IS NOT NULL ORDER BY audio_start_time ASC",
     )
     .bind(&meeting_id)
@@ -247,9 +258,9 @@ pub async fn api_catch_up_range<R: tauri::Runtime>(
     .map_err(|e| format!("Could not read the transcript: {e}"))?;
     let all: Vec<CatchUpSegment> = rows
         .into_iter()
-        .map(|(text, s, e)| {
+        .map(|(text, s, e, sp)| {
             let start = s.unwrap_or(0.0);
-            CatchUpSegment { start, end: e.unwrap_or(start), text }
+            CatchUpSegment { start, end: e.unwrap_or(start), text, speaker: sp.filter(|l| !l.is_empty()) }
         })
         .collect();
     let selected = select_range(&all, from_secs, to_secs);
@@ -270,7 +281,7 @@ mod tests {
     use super::*;
 
     fn seg(start: f64, end: f64, text: &str) -> CatchUpSegment {
-        CatchUpSegment { start, end, text: text.to_string() }
+        CatchUpSegment { start, end, text: text.to_string(), speaker: None }
     }
 
     fn sample() -> Vec<CatchUpSegment> {
@@ -345,6 +356,21 @@ mod tests {
         assert!(!user.contains("left out"));
         let (_, user) = build_prompts("[00:00] hi", true, "the last 01:00");
         assert!(user.contains("left out"));
+    }
+
+    #[test]
+    fn labelled_segments_render_with_speaker_and_explain_it_in_the_prompt() {
+        let mut a = seg(0.0, 1.0, "hello");
+        a.speaker = Some("Me".into());
+        let mut b = seg(65.0, 70.0, "hi");
+        b.speaker = Some("Others".into());
+        let c = seg(80.0, 81.0, "old style row");
+        let (t, _) = trim_to_budget(&[a, b, c], 1000);
+        assert_eq!(t, "[00:00] Me: hello\n[01:05] Others: hi\n[01:20] old style row");
+        let (sys, _) = build_prompts(&t, false, "x");
+        assert!(sys.contains("\"Others:\""));
+        let (sys, _) = build_prompts("[00:00] plain", false, "x");
+        assert!(!sys.contains("Others"));
     }
 
     #[test]

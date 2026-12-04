@@ -214,9 +214,27 @@ fn translation_system_prompt(target_language: &str) -> String {
     )
 }
 
+/// Shown to the model when transcript lines carry `Me:` / `Others:` labels.
+const SPEAKER_LABEL_NOTE: &str = "Transcript lines are labelled by audio source: \"Me\" is the person who recorded the meeting (microphone) and \"Others\" is everyone else on the call (system audio, possibly several people). Attribute statements, decisions and action items to \"Me\" or \"Others\" where it matters; do not invent names for them.";
+
+/// True when any transcript line starts with a `Me:` / `Others:` label, optionally
+/// after a `[mm:ss]` timestamp. Old (unlabelled) meetings return false.
+pub(crate) fn has_speaker_labels(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        let line = if line.starts_with('[') {
+            line.split_once(']').map_or(line, |(_, rest)| rest.trim_start())
+        } else {
+            line
+        };
+        line.starts_with("Me: ") || line.starts_with("Others: ")
+    })
+}
+
 fn build_chunk_summary_user_prompt(chunk: &str) -> String {
+    let note = if has_speaker_labels(chunk) { format!("{SPEAKER_LABEL_NOTE}\n\n") } else { String::new() };
     format!(
-        "{ENGLISH_BASE_SUMMARY_INSTRUCTION}\n\nProvide a concise but comprehensive summary of the following transcript chunk. Capture all key points, decisions, action items, and mentioned individuals. Do not include reasoning, self-correction, or meta-commentary — output only the summary content.\n\n<transcript_chunk>\n{chunk}\n</transcript_chunk>"
+        "{ENGLISH_BASE_SUMMARY_INSTRUCTION}\n\n{note}Provide a concise but comprehensive summary of the following transcript chunk. Capture all key points, decisions, action items, and mentioned individuals. Do not include reasoning, self-correction, or meta-commentary — output only the summary content.\n\n<transcript_chunk>\n{chunk}\n</transcript_chunk>"
     )
 }
 
@@ -228,7 +246,9 @@ fn build_combine_summary_user_prompt(combined_text: &str) -> String {
 fn build_final_report_system_prompt(
     section_instructions: &str,
     clean_template_markdown: &str,
+    speaker_labels: bool,
 ) -> String {
+    let speaker_note = if speaker_labels { format!("9. {SPEAKER_LABEL_NOTE}\n") } else { String::new() };
     format!(
         r#"You are an expert meeting summarizer. Generate a final meeting report by filling in the provided Markdown template based on the source text.
 
@@ -241,7 +261,7 @@ fn build_final_report_system_prompt(
 6. Output **only** the completed Markdown report.
 7. Do not include reasoning, thinking, self-correction, decision strategy, or any meta-commentary sections — output only the completed Markdown report.
 8. If unsure about something, omit it.
-
+{speaker_note}
 **SECTION-SPECIFIC INSTRUCTIONS:**
 {section_instructions}
 
@@ -491,6 +511,7 @@ pub(crate) async fn generate_meeting_summary(
             let final_system_prompt = build_final_report_system_prompt(
                 &template.to_section_instructions(),
                 &template.to_markdown_structure(),
+                has_speaker_labels(text),
             );
             let mut final_user_prompt =
                 format!("<transcript_chunks>\n{content_to_summarize}\n</transcript_chunks>\n");
@@ -683,7 +704,7 @@ mod tests {
 
     #[test]
     fn final_report_prompt_forces_english_base_output() {
-        let prompt = build_final_report_system_prompt("Fill the section", "# <Add Title here>");
+        let prompt = build_final_report_system_prompt("Fill the section", "# <Add Title here>", false);
 
         assert!(prompt.contains(ENGLISH_BASE_SUMMARY_INSTRUCTION));
         assert!(prompt.contains("SECTION-SPECIFIC INSTRUCTIONS"));
@@ -691,10 +712,22 @@ mod tests {
 
     #[test]
     fn final_report_prompt_forbids_reasoning_output() {
-        let prompt = build_final_report_system_prompt("Fill", "# Title");
+        let prompt = build_final_report_system_prompt("Fill", "# Title", false);
         assert!(prompt.to_lowercase().contains("no reasoning")
             || prompt.contains("meta-commentary")
             || prompt.contains("self-correction"));
+    }
+
+    #[test]
+    fn speaker_labels_are_detected_and_explained_only_when_present() {
+        let labelled = "[00:05] Me: hello\n[00:09] Others: hi there";
+        assert!(has_speaker_labels(labelled));
+        assert!(has_speaker_labels("Others: no timestamp"));
+        assert!(!has_speaker_labels("[00:05] hello\n[00:09] Me too: not a label"));
+        assert!(build_chunk_summary_user_prompt(labelled).contains("\"Others\""));
+        assert!(!build_chunk_summary_user_prompt("[00:05] hello").contains("Others"));
+        assert!(build_final_report_system_prompt("Fill", "# T", true).contains("labelled by audio source"));
+        assert!(!build_final_report_system_prompt("Fill", "# T", false).contains("labelled by audio source"));
     }
 
     #[test]
