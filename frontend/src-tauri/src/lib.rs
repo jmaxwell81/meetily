@@ -861,6 +861,9 @@ pub fn run() {
             api::api_get_custom_openai_config,
             api::api_test_custom_openai_connection,
             summary::strata::api_strata_discover,
+            summary::catch_up::api_catch_up,
+            summary::catch_up::api_catch_up_range,
+            summary::catch_up::api_catch_up_cancel,
             // Summary commands
             summary::commands::api_process_transcript,
             summary::commands::api_get_summary,

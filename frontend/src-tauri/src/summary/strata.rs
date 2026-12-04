@@ -30,6 +30,12 @@ struct ModelEntry {
     id: String,
 }
 
+/// True when `endpoint` is the local Strata server (localhost == 127.0.0.1).
+pub fn is_strata_endpoint(endpoint: &str) -> bool {
+    let norm = |e: &str| e.trim().trim_end_matches('/').to_lowercase().replace("://localhost:", "://127.0.0.1:");
+    norm(endpoint) == norm(STRATA_DEFAULT_ENDPOINT)
+}
+
 /// Trim, default to the Strata URL when blank, and require http(s).
 pub fn normalize_endpoint(endpoint: Option<&str>) -> Result<String, String> {
     let raw = endpoint.map(str::trim).filter(|e| !e.is_empty()).unwrap_or(STRATA_DEFAULT_ENDPOINT);
@@ -106,6 +112,12 @@ mod tests {
         assert_eq!(normalize_endpoint(Some(" http://h:1/v1/ ")).unwrap(), "http://h:1/v1");
         assert!(normalize_endpoint(Some("ftp://x")).is_err());
         assert!(normalize_endpoint(Some("127.0.0.1:8082")).is_err());
+    }
+
+    #[test]
+    fn strata_endpoint_matches_like_the_frontend() {
+        assert!(is_strata_endpoint(" http://localhost:8082/v1/ "));
+        assert!(!is_strata_endpoint("http://127.0.0.1:8000/v1"));
     }
 
     #[test]
